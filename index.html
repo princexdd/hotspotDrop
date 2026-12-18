@@ -35,6 +35,8 @@ a{color:var(--ac)}
 <p class="mut">Send files straight between two devices on the same hotspot. Prototype for testing speed.</p>
 <span id="st">not connected</span>
 <div id="msg"></div>
+<p class="mut" id="addr"></p>
+<p class="mut">The browser will ask for microphone access once. Nothing is recorded. It only makes the browser share your real local address so the devices can find each other.</p>
 
 <div id="setup">
 <section id="pick">
@@ -98,8 +100,32 @@ const fmt=b=>b>=1e9?(b/1e9).toFixed(2)+" GB":b>=1e6?(b/1e6).toFixed(1)+" MB":Mat
 const err=e=>{$("msg").textContent=e&&e.message?e.message:String(e)};
 const st=t=>{$("st").textContent=t};
 const show=id=>{$(id).hidden=false};
-const enc=d=>btoa(JSON.stringify({t:d.type,s:d.sdp}));
-const dec=s=>{const o=JSON.parse(atob(s.trim()));return{type:o.t,sdp:o.s}};
+function enc(d){
+  const s=d.sdp,g=r=>(s.match(r)||[])[1];
+  const c=[...s.matchAll(/a=candidate:\S+ 1 udp \d+ (\S+) (\d+) typ host/g)]
+    .filter(m=>/^(\d+\.){3}\d+$|\.local$/.test(m[1])).map(m=>m[1]+" "+m[2]);
+  return (d.type==="offer"?"o":"a")+"|"+g(/a=ice-ufrag:(\S+)/)+"|"+g(/a=ice-pwd:(\S+)/)+"|"+
+    g(/a=fingerprint:sha-256 ([0-9A-F:]+)/).replace(/:/g,"")+"|"+c.join(",");
+}
+function dec(code){
+  const [t,u,p,f,c]=code.trim().split("|");
+  if(!c||!f||f.length!==64)throw new Error("Code looks incomplete. Copy the whole code.");
+  const cand=c.split(",").map((x,i)=>{const [ip,port]=x.split(" ");
+    return "a=candidate:"+(i+1)+" 1 udp "+(2113937151-i)+" "+ip+" "+port+" typ host generation 0\r\n"}).join("");
+  const sdp=["v=0","o=- 1 2 IN IP4 127.0.0.1","s=-","t=0 0","a=group:BUNDLE 0","a=msid-semantic: WMS",
+    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel","c=IN IP4 0.0.0.0","a=ice-ufrag:"+u,"a=ice-pwd:"+p,
+    "a=ice-options:trickle","a=fingerprint:sha-256 "+f.match(/../g).join(":"),
+    "a=setup:"+(t==="o"?"actpass":"active"),"a=mid:0","a=sctp-port:5000","a=max-message-size:262144"].join("\r\n")+"\r\n"+cand;
+  return{type:t==="o"?"offer":"answer",sdp};
+}
+async function unmask(){
+  try{const s=await navigator.mediaDevices.getUserMedia({audio:true});s.getTracks().forEach(t=>t.stop())}catch(e){}
+}
+function note(code){
+  const c=code.split("|")[4].split(",").map(x=>x.split(" ")[0]).filter(Boolean);
+  $("addr").textContent="Addresses in code: "+(c.join(", ")||"none")+
+    (!c.length||c.some(x=>x.endsWith(".local"))?". Hidden or missing addresses: allow microphone access when asked, then try again.":"");
+}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 
 function mk(){
@@ -128,9 +154,9 @@ $("cpB").onclick=()=>copy("outB");
 
 $("mkA").onclick=async()=>{
   try{
-    $("msg").textContent="";mk();setup(pc.createDataChannel("f"));
+    $("msg").textContent="";await unmask();mk();setup(pc.createDataChannel("f"));
     await pc.setLocalDescription(await pc.createOffer());await gathered();
-    $("outA").value=enc(pc.localDescription);show("A2");
+    $("outA").value=enc(pc.localDescription);note($("outA").value);show("A2");
   }catch(e){err(e)}
 };
 $("goA").onclick=async()=>{
@@ -138,10 +164,10 @@ $("goA").onclick=async()=>{
 };
 $("mkB").onclick=async()=>{
   try{
-    $("msg").textContent="";mk();pc.ondatachannel=e=>setup(e.channel);
-    await pc.setRemoteDescription(dec($("inB").value));
+    $("msg").textContent="";const offer=dec($("inB").value);await unmask();mk();pc.ondatachannel=e=>setup(e.channel);
+    await pc.setRemoteDescription(offer);
     await pc.setLocalDescription(await pc.createAnswer());await gathered();
-    $("outB").value=enc(pc.localDescription);show("B2");
+    $("outB").value=enc(pc.localDescription);note($("outB").value);show("B2");
   }catch(e){err(e)}
 };
 
